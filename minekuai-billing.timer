@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for stopped Minekuai servers still being billed
+
+[Timer]
+OnCalendar=*-*-* 05,17:00:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

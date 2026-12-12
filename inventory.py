@@ -38,13 +38,17 @@ class Inventory:
             result[instance] = tuple(endpoint) if endpoint is not None else None
         return result
 
-    def refresh(self):
+    def refresh(self, *, reuse_addresses=False):
         with instance_operation_lock(self.directory, "inventory") as locked:
             if not locked:
                 raise APIError("已有实例名单刷新正在进行")
             rows = self.api.billing_instances(strict=True)
+            cached = (self.read() or {}) if reuse_addresses else {}
             endpoints = {}
             for instance in rows:
+                if cached.get(instance) is not None and str(rows[instance].get("timingStatus")) == "0":
+                    endpoints[instance] = cached[instance]
+                    continue
                 try:
                     endpoints[instance] = self.api.for_instance(instance).instance_endpoint()
                 except (AuthError, RateLimitError):

@@ -33,13 +33,15 @@ fi
 
 install -m 644 "$src/monitor.py" "$src/minekuai.py" "$src/keepalive.py" "$src/inventory.py" "$src/authorize.py" "$app/"
 install -m 644 "$src/status.py" "$src/backup_storage.py" "$app/"
+install -m 644 "$src/billing_check.py" "$src/backup_state.py" "$app/"
+install -m 644 "$src/minekuai-billing.service" "$src/minekuai-billing.timer" /etc/systemd/system/
 if [[ ! -e "$conf/config.json" ]]; then
     install -m 644 "$src/config.example.json" "$conf/config.json"
 fi
 install -m 644 "$src/minekuai-stop.service" "$unit"
 if "$cold_backup"; then
     install -m 644 "$src/cold_backup.py" "$src/cold_zip.py" \
-        "$src/backup_files.py" "$src/backup_state.py" "$app/"
+        "$src/backup_files.py" "$app/"
     install -m 644 "$src/minekuai-cold.service" "$src/minekuai-cold.timer" \
         "$src/minekuai-cold-recover.service" "$src/minekuai-cold-recover.timer" \
         /etc/systemd/system/

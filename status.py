@@ -82,6 +82,7 @@ def collect_status(config, state_file, auth_file, backup_root, *, storage_config
         session_state = "reauthorization_needed"
 
     backups = BackupStorage(backup_root, storage_config)
+    billing = read_record(state_directory / "billing-check.json") if config.instance is None else {}
     backup_dates = []
     instances = []
     deadlines = []
@@ -104,6 +105,8 @@ def collect_status(config, state_file, auth_file, backup_root, *, storage_config
             pending.append("cold_backup")
         row = {
             "instance_suffix": instance[-4:],
+            "billing_status": billing.get("states", {}).get(instance, "unknown"),
+            "billing_checked_at": china_time(billing["checked_at"]) if instance in billing.get("states", {}) else None,
             "backup_date": None,
             "backup_failed_at": china_time(failure) if type(failure) in (int, float) else None,
             "backup_blocked": "storage_unavailable" if folder is None else task.get("needs_review"),
@@ -159,6 +162,37 @@ def collect_status(config, state_file, auth_file, backup_root, *, storage_config
     }
 
 
+EVENTS = {
+    "自动关服及暂停计费已核对完成": "idle_stop",
+    "已确认停服并暂停计费": "billing_paused",
+    "计时卡保活完成，已确认恢复暂停计费": "keepalive",
+    "整服 ZIP 已校验": "backup",
+    "麦块会话通过只读验证": "session_renewed",
+}
+
+
+def recent_events():
+    """Read confirmed actions only. Never forward raw journal messages."""
+    try:
+        output = system_output(
+            "journalctl", "--no-pager", "--output=json", "--since=48 hours ago",
+            "-u", MONITOR_SERVICE, "-u", COLD_SERVICE, "-u", "minekuai-billing.service",
+            "-u", "minekuai-session-renew.service", "--grep", "|".join(EVENTS), allow_empty=True,
+        )
+        events = []
+        for line in output.splitlines():
+            entry = json.loads(line)
+            message = entry["MESSAGE"]
+            action = next((code for phrase, code in EVENTS.items() if phrase in message), None)
+            instance = re.search(r"实例 [a-f0-9]{4}([a-f0-9]{4})：", message)
+            if action and (instance or action == "session_renewed"):
+                events.append({"at": china_time(int(entry["__REALTIME_TIMESTAMP"]) / 1_000_000),
+                               "type": action, "instance_suffix": instance[1] if instance else None})
+        return events
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -168,6 +202,7 @@ def main():
     args = parser.parse_args()
     try:
         result = collect_status(load_config(args.config), args.state, args.auth, args.backup_root)
+        result["events"] = recent_events()
     except (APIError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         parser.exit(1, "无法读取 VPS 的本地运行记录\n")
     print(json.dumps(result, ensure_ascii=False))

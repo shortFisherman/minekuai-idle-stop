@@ -58,6 +58,9 @@ class StatusTests(unittest.TestCase):
             (backup / "failure.json").write_text('{"at":1795829824}', encoding="utf-8")
             (backup / "task.json").write_text('{"needs_review":"task_not_found"}', encoding="utf-8")
             (root / f"state-{instance}.json").touch()
+            (root / "billing-check.json").write_text(json.dumps({
+                "checked_at": 1795829824, "states": {instance: "paused"},
+            }), encoding="utf-8")
             (root / f"keepalive-{instance}.json").write_text('{"requested_at":1795829824}', encoding="utf-8")
             config = Config(None, None, None, 600, 3600, 2, 6)
             with patch("status.unit_properties") as units, patch("status.last_probe", return_value=None), \
@@ -73,6 +76,7 @@ class StatusTests(unittest.TestCase):
             self.assertTrue(result["keepalive"]["has_instances_to_recheck"])
             self.assertEqual(result["instances"], [{
                 "instance_suffix": "abcd", "backup_date": "2026-11-27",
+                "billing_status": "paused", "billing_checked_at": "2026-11-28T09:37:04+08:00",
                 "backup_failed_at": "2026-11-28T09:37:04+08:00", "backup_blocked": "task_not_found",
                 "pending_billing": ["shutdown", "keepalive", "cold_backup"],
             }])

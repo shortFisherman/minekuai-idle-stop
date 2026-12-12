@@ -1,0 +1,21 @@
+[Unit]
+Description=Reconcile Minekuai timecard billing
+After=network-online.target minekuai-stop.service
+Wants=network-online.target
+Requisite=minekuai-stop.service
+StartLimitIntervalSec=1h
+StartLimitBurst=2
+
+[Service]
+Type=oneshot
+ExecStart=/opt/minekuai-stop/venv/bin/python -B /opt/minekuai-stop/billing_check.py
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/minekuai-stop
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStartSec=20min
+Restart=on-failure
+RestartPreventExitStatus=1
+RestartSec=12min

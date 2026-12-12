@@ -28,6 +28,7 @@ jobs:
           /opt/minekuai-stop/venv/bin/python /opt/minekuai-stop/status.py --help
           /opt/minekuai-stop/venv/bin/python /opt/minekuai-stop/cold_backup.py --help
           sudo systemd-analyze verify /etc/systemd/system/minekuai-stop.service
+          sudo systemd-analyze verify /etc/systemd/system/minekuai-billing.service /etc/systemd/system/minekuai-billing.timer
           sudo systemd-analyze verify /etc/systemd/system/minekuai-cold.service \
             /etc/systemd/system/minekuai-cold.timer /etc/systemd/system/minekuai-cold-recover.service \
             /etc/systemd/system/minekuai-cold-recover.timer
