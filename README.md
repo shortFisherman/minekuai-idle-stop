@@ -2,57 +2,49 @@
 
 # 麦块计时卡管家
 
-**退出游戏后自动关服，手动关服后也能查漏停费。**
+**为麦块联机的 Minecraft Java 版计时卡服自动关服、暂停计费。**
 
 [![CI](https://github.com/shortFisherman/minekuai-idle-stop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shortFisherman/minekuai-idle-stop/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://github.com/shortFisherman/minekuai-idle-stop/blob/main/.github/workflows/ci.yml)
 ![Linux](https://img.shields.io/badge/Linux-systemd-334155?logo=linux&logoColor=white)
 [![MIT](https://img.shields.io/badge/License-MIT-16836B)](LICENSE)
 
-[工作原理](#工作原理) · [快速开始](#快速开始) · [计费巡检](#启用计费巡检) · [保活与备份](#保活与备份) · [运维指南](#运维指南)
+[停费规则](#停费规则) · [快速开始](#快速开始) · [保活与备份](#保活与备份) · [查看运行状态](#查看运行状态) · [常见问题](#常见问题)
 
 </div>
 
-在 Linux VPS 上管理麦块联机的 **Minecraft Java 版计时卡服**。照常在面板开服，玩完可以直接关电脑。账号模式按实例分别记录人数、计费和备份进度。
+把管家装在一台常开的 Linux VPS 上，平时照常在麦块面板开服。关掉自己的电脑后，VPS 仍会检查游戏服。账号模式可以同时管理多台实例，每台单独判断。
 
-## 工作原理
+## 停费规则
 
-| 你遇到的情况 | 程序如何处理 | 推荐配置 · 北京时间 |
+**关服和暂停计费是两个操作。** 即使游戏服已经关了，计时卡也可能还在扣费。
+
+| 离开时的情况 | 管家会做什么 | 通常还要等多久 |
 | :--- | :--- | :--- |
-| 最后一位玩家离开了 | 连续两次查到 0 人，复核后正常关服，确认停服再暂停计费 | 每小时查一次人数 |
-| 已经关服，忘了点暂停计费 | 读取计时卡列表，发现停服仍计费时等待 5 分钟再复核 | 每天 05:00、17:00 |
-| 新建或删除了实例 | 更新账号名单，新实例自动加入后续人数检查 | 随计费巡检刷新 |
-| 很久没玩，想保留实例 | 按最后一次停费记录计算，短暂开计费，确认后立即暂停 | 可选，示例为 3 天 |
-| 需要完整存档 | 在停服状态打包整服文件，校验新 ZIP 后替换旧档 | 每天 02:00 检查，间隔可调 |
+| 玩家都走了，游戏服还开着 | 连续两次查到 0 人，复核后正常关服，确认停服再暂停计费 | 约 1～2 小时 |
+| 手动关了服，忘了暂停计费 | 每天 05:00、17:00 查面板，发现停服仍扣费就等 5 分钟再确认 | 到下一次巡检，再加 5 分钟 |
+| 已关服，也已暂停计费 | 跳过停费操作，下次开服后自动继续监控 | 无需通知管家 |
 
-### 两条停费路径
+以上按下方账号配置和北京时间计算，假设网络和授权正常。**只开启人数监控无法处理第二种情况**，还需要启用计费巡检。
 
-```mermaid
-flowchart TD
-    game["每小时 · 查询游戏人数"] --> zero{"连续两次为 0 人？"}
-    zero -->|是| verify["核对计费周期和实时人数"]
-    verify -->|同一周期且仍为 0 人| stop["请求正常关服"]
-    stop -->|确认已停服| pause["暂停计费并读取结果"]
-    zero -->|有人或无响应| reset["清空连续空服记录"]
+### 忘了关服时，为什么要等一两个小时？
 
-    panel["05:00 / 17:00 · 核对全账号"] --> list["刷新名单并记录计费状态"]
-    list -->|正在计费且面板显示停服| wait["等待 5 分钟"]
-    wait --> check{"仍停服、同一计费周期且无任务占用？"}
-    check -->|是，游戏服也无响应| pause
-    check -->|状态变化或无法确认| skip["跳过本次操作"]
+假设每小时整点查询，最后一位玩家在 **20:10** 离开。
 
-    classDef source fill:#e0ecff,stroke:#5682c2,color:#163768
-    classDef action fill:#dcfce7,stroke:#34a577,color:#14532d
-    classDef guard fill:#fff1d5,stroke:#c38b30,color:#754309
-    class game,panel source
-    class pause,stop action
-    class verify,check,wait guard
-```
+| 时间 | 检查结果 | 动作 |
+| :--- | :--- | :--- |
+| 21:00 | 游戏服返回 0 人 | 记第 1 次，继续运行 |
+| 22:00 | 再次返回 0 人 | 核对游戏服仍在运行、计费周期未变，再查一次人数 |
+| 复核通过后 | 仍为 0 人 | 正常关服 → 确认停服 → 暂停计费 → 确认停费 |
 
 > [!IMPORTANT]
-> **无响应和 0 人是两种结果。** 游戏服无响应时，人数检查会清空空服记录。只有面板明确显示停服，计费巡检才会进入五分钟复核。游戏服仍有响应、正在启动、计费周期改变或有备份及保活任务占用时，巡检会跳过停费。
+> **0 人**表示游戏服明确回复了人数。**无响应**也可能是网络故障。只要有一次查到有人或没收到回复，连续空服次数就会清零。
 
-按上面的配置，持续在线的空服通常在最后一位玩家离开后约 **1～2 小时**关停。手动关服漏点暂停时，正常情况下要等到下一轮巡检，最长约 **12 小时加 5 分钟**。网络中断、授权失效或面板状态不明会延长等待时间。
+### 手动关服后，管家怎么知道还在扣费？
+
+假设你在 **20:10** 手动关服，忘了暂停计费。人数查询收不到回复，管家会等到次日 **05:00** 查看麦块面板。如果面板显示已停服但仍在计费，管家会在 **05:05** 再查一次。
+
+只有面板仍显示停服、计费周期未变、游戏服无响应，且没有备份或保活等任务占用时，管家才会暂停计费。如果你在这 5 分钟里重新开服，复核发现后就会跳过。
 
 <details>
 <summary><strong>哪些操作会访问麦块面板？</strong></summary>
@@ -65,7 +57,7 @@ flowchart TD
 
 ## 快速开始
 
-需要一台使用 **systemd** 的 Linux VPS，能访问麦块面板和游戏服。游戏服需要开启多人游戏列表中的状态查询。以下以 Ubuntu 24.04 为例。
+需要一台使用 **systemd** 的 Linux VPS，能访问麦块面板和游戏服。游戏服需要开启多人游戏列表中的状态查询。以下以 Ubuntu 24.04 为例。按账号模式完成四步即可启用两种停费功能。保活和冷备份需要另外开启。
 
 ### 1. 安装
 
@@ -95,9 +87,9 @@ sudoedit /etc/minekuai-stop/config.json
 
 </details>
 
-### 2. 配置实例
+### 2. 选择管理范围
 
-把 `/etc/minekuai-stop/config.json` 改成下面这样，即可按推荐的节奏监控账号下所有计时卡实例。
+**管理整个账号**　用以下内容替换 `/etc/minekuai-stop/config.json`。每隔 3600 秒查询一次游戏服，连续 2 次返回 0 人才进入关服复核。每天两次的计费巡检也会刷新实例名单。
 
 ```json
 {
@@ -107,48 +99,69 @@ sudoedit /etc/minekuai-stop/config.json
 }
 ```
 
-只想管一台服时，按 [单实例配置示例](config.example.json) 填。实例 ID 是麦块控制台地址中 `/server/` 后的 8 位字符。联机地址和端口要填同一台服。
+**只管理一台**　按 [单实例配置示例](config.example.json) 填。实例 ID 是麦块控制台地址中 `/server/` 后的 8 位字符。联机地址和端口要填同一台服。第 4 步只启动人数监控，跳过账号巡检。
 
-### 3. 授权、检查并启动
+### 3. 授权并核对实例
 
 在浏览器登录麦块，打开开发者工具，在「应用 → Cookie → https://minekuai.com」中找到 `Admin-Token`。在 VPS 上运行下面第一条命令，按提示将 Cookie 的值粘贴到隐藏输入框。这个值相当于账号的登录凭据。
 
 ```bash
 sudo /opt/minekuai-stop/venv/bin/python /opt/minekuai-stop/authorize.py
 sudo /opt/minekuai-stop/venv/bin/python /opt/minekuai-stop/monitor.py --check
-sudo systemctl enable --now minekuai-stop.service
 ```
 
-`--check` 会显示实例的计费和人数检查结果。确认识别到了要监控的实例，再启用服务。VPS 重启后，监控也会自动启动。
+`--check` 只读取状态。确认实例名单正确，再继续下一步。账号模式下可这样读结果：
 
-### 启用计费巡检
+| 字段 | 含义 |
+| :--- | :--- |
+| `billing_active` | `true` 正在计费，`false` 已暂停 |
+| `online_players` | `0` 表示确认无人，`null` 表示没有人数结果。已暂停计费时会跳过人数查询 |
 
-账号模式下，完成上面的安装和授权后，再启用独立的巡检定时器。单实例配置只管理指定游戏服，不启用全账号巡检。
+### 4. 启用自动停费
+
+**启动人数监控。** 从这一步起，符合条件的空服会被自动关闭并暂停计费。
+
+```bash
+sudo systemctl enable --now minekuai-stop.service
+systemctl is-active minekuai-stop.service
+```
+
+**账号模式再执行下面两行**，处理手动关服后忘记暂停计费的情况。
 
 ```bash
 sudo systemctl enable --now minekuai-billing.timer
-systemctl list-timers minekuai-billing.timer
+systemctl list-timers --all minekuai-billing.timer
 ```
 
-每天北京时间 **05:00、17:00** 运行。两次复核之间会释放实例锁，其他实例仍可正常工作。电脑关机不影响 VPS。VPS 错过执行时间后，持久化定时器会在恢复时尝试补跑。
-
-> [!TIP]
-> `monitor.py --check` 只读取状态。要立即执行一次真实巡检，可运行 `sudo systemctl start minekuai-billing.service`。符合条件的已停服实例会被暂停计费。
+第一组返回 `active`，第二组列出下次执行时间，说明监控已启动、巡检已排期。两者都会随 VPS 重启恢复。定时器按北京时间触发，命令输出可能使用 VPS 本地时区。
 
 ## 保活与备份
 
-| | 计时卡保活 | 整服冷备份 |
-| :--- | :--- | :--- |
-| 启用 | 在账号配置中加入 `"keepalive_days": 3`，重启监控 | 按 [冷备份指南](BACKUP.md) 安装 |
-| 周期 | 1～6 天，根据实际停费记录重新计算 | 默认 7 天，填 `14` 改为两周，填 `0` 暂停新定时备份 |
-| 执行 | 短暂开启计费，核对停服状态后立即暂停 | 先确认已停服，再由麦块打包，VPS 下载并校验 |
-| 收尾 | 确认计费已暂停 | 每台保留 1 份，清理面板临时 ZIP 并核对停费 |
+> [!IMPORTANT]
+> 两项功能都会临时开启计费并消耗计时卡时长，均无需启动游戏服。
 
-保活默认覆盖全部计时卡实例，可用 `keepalive_instances` 限定实例 ID。调整天数后，已有实例会在下次计划检查时采用新间隔。
+### 每 3 天保活一次
 
-冷备份按每台实例最近一次成功归档日期计算。遇到用户已经开启计费时会跳过。下载期间需要足够空间同时存放新旧两份 ZIP。支持分盘存放、手动备份和恢复，详见 [整服冷备份说明](BACKUP.md)。
+将账号配置改为下方内容，再执行 `sudo systemctl restart minekuai-stop.service`。每台实例暂停计费满 3 天后，管家会短暂开启计费，确认停服后立即暂停，并核对结果。
 
-## 运维指南
+```json
+{
+  "scope": "account",
+  "poll_seconds": 3600,
+  "idle_samples": 2,
+  "keepalive_days": 3
+}
+```
+
+保活间隔可选 1～6 天。保活默认覆盖全部计时卡实例，可用 `keepalive_instances` 限定实例 ID。调整天数后，已有实例会在下次计划检查时采用新间隔。
+
+### 每两周备份一次整服
+
+按[冷备份指南](BACKUP.md)单独安装。每天 02:00 在 VPS 本地检查是否到期。默认每 7 天备份一次，改为 `14` 即每两周一次，`0` 暂停定时备份，仍可手动执行。
+
+冷备份按每台实例最近一次成功归档日期计算。遇到用户已经开启计费时会跳过。对到期且已暂停计费的实例，管家会临时开启计费，确认停服后在面板打包整个服务器目录。VPS 下载并校验 ZIP，清理本次面板临时包并确认停费。**每台只保留 1 份**，新包校验通过才替换旧包，下载时需留出新旧两份的空间。
+
+## 查看运行状态
 
 ```bash
 sudo systemctl status minekuai-stop.service
@@ -165,18 +178,19 @@ sudo journalctl -u minekuai-stop.service -u minekuai-billing.service -n 50 --no-
 | `pending_billing` | 尚待确认的关服、保活或冷备份计费操作 |
 | `backup_date` | 最近一份通过校验且文件仍在的归档日期 |
 
-<details>
-<summary><strong>常用操作与故障排查</strong></summary>
+本地摘要中的 `events` 列出近 48 小时确认的自动关服、暂停计费、备份、保活和会话续期事件。`[]` 表示没有记录到这些事件，`null` 表示无法读取。
+
+## 常见问题
+
+需要查看面板此刻的计费状态时，重新运行第 3 步的 `--check`。需要立即执行账号巡检时，运行 `sudo systemctl start minekuai-billing.service`，符合条件的实例会被**实际暂停计费**。
 
 | 遇到的情况 | 怎么处理 |
 | :--- | :--- |
 | 新开了一台服，想立即加入监控 | 把启动前检查命令中的 `--check` 换成 `--refresh-instances` |
-| 想先观察空服判断 | 启动服务前运行 `monitor.py --dry-run`，按 Ctrl+C 退出 |
-| 暂时不想自动关服 | `sudo systemctl stop minekuai-stop.service`，恢复时将 `stop` 换成 `start`。已启动的独立巡检可用 `sudo systemctl stop minekuai-billing.service` 停止 |
+| 想先观察空服判断 | 启动服务前运行 `sudo /opt/minekuai-stop/venv/bin/python /opt/minekuai-stop/monitor.py --dry-run`，按 Ctrl+C 退出 |
+| 暂时不想自动关服 | `sudo systemctl stop minekuai-stop.service`，恢复时将 `stop` 换成 `start`。已启动的独立巡检可用 `sudo systemctl stop minekuai-billing.timer minekuai-billing.service` 停止 |
 | 麦块会话失效 | 检查计费状态和续登日志，必要时重新授权并重启监控 |
 | 更新程序 | 在新源码目录重新运行安装脚本。已启用冷备份时加上 `--cold-backup`。重启监控并核对定时器 |
-
-</details>
 
 ## 许可
 
