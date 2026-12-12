@@ -299,6 +299,8 @@ class AccountMonitor:
         return instances
 
     def work_for_target(self, target, regular):
+        # Game status uses the cached address even while panel work waits for authorization.
+        idle = regular and target.sample_empty()
         if not self.dry_run and target.read_pending() is not None:
             return "finish_stop"
         if target.keepalive:
@@ -307,7 +309,7 @@ class AccountMonitor:
                 return "finish_keepalive"
             if regular and time.time() >= record["next_after"]:
                 return "check_keepalive"
-        if regular and target.sample_empty():
+        if idle:
             return "stop"
         return None
 

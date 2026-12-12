@@ -90,6 +90,29 @@ class ColdBackupTests(unittest.TestCase):
             worker.run_instance("aa001122", force=True)
         worker.api_for.assert_not_called()
 
+    def test_recover_reads_data_disk_billing_only_when_mounted(self):
+        root = self.directory
+        mount = root / "data"
+        data_root = mount / "cold"
+        instance = "aa001122"
+        storage = root / "backup-storage.json"
+        store_json(storage, {"data_root": str(data_root), "data_instances": [instance]})
+        with patch.object(Path, "is_mount", return_value=True) as is_mount:
+            worker = ColdBackup(root / "auth", root / "cold", root, storage_config=storage)
+            area = worker.area(instance)
+            journal = area / "billing.json"
+            journal.touch()
+            worker.settle = Mock()
+            worker.recover()
+            worker.settle.assert_called_once_with(unittest.mock.ANY, journal)
+            worker.settle.reset_mock()
+            is_mount.return_value = False
+            worker.recover()
+            worker.settle.assert_not_called()
+            with self.assertRaisesRegex(APIError, "未挂载"):
+                worker.run_instance(instance, force=True)
+            self.assertFalse((root / "cold" / "instances" / instance).exists())
+
     def test_nightly_check_only_contacts_panel_for_due_backups(self):
         worker = ColdBackup(self.directory / "auth", self.directory / "cold", self.directory)
         instance = "aa001122"
@@ -110,6 +133,26 @@ class ColdBackupTests(unittest.TestCase):
             worker.run()
         worker.inventory.refresh.assert_called_once()
         worker.run_instance.assert_called_once_with(instance)
+
+    def test_configurable_backup_interval(self):
+        worker = ColdBackup(self.directory / "auth", self.directory / "cold", self.directory)
+        area = worker.area("aa001122")
+        archive = area / self.first.name
+        archive.write_bytes(self.first.read_bytes())
+        store_json(area / "latest.json", {"file": archive.name, "date": "2026-11-07",
+                                         "size": archive.stat().st_size})
+        with patch("cold_backup.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 11, 20, 2)
+            worker.interval_days = 14
+            self.assertFalse(worker.backup_due(area))
+            clock.now.return_value = datetime(2026, 11, 21, 2)
+            self.assertTrue(worker.backup_due(area))
+            worker.interval_days = 0
+            self.assertFalse(worker.backup_due(area))
+            archive.unlink()
+            self.assertFalse(worker.backup_due(area))
+            worker.interval_days = 1
+            self.assertTrue(worker.backup_due(area))
 
     def test_missing_remote_task_is_parked_before_another_billing_window(self):
         worker = ColdBackup(self.directory / "auth", self.directory / "cold", self.directory)

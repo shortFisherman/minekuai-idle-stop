@@ -8,6 +8,7 @@ import subprocess
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from backup_storage import BackupStorage, DEFAULT_BACKUP_ROOT
 from inventory import Inventory
 from keepalive import CHINA_TIME
 from minekuai import APIError, AuthError, Minekuai
@@ -69,7 +70,8 @@ def read_record(path):
     return record
 
 
-def collect_status(config, state_file, auth_file, backup_root):
+def collect_status(config, state_file, auth_file, backup_root, *, storage_config=None):
+    collected_at = datetime.now(CHINA_TIME)
     state_directory = state_file.parent
     api = Minekuai(config.instance, auth_file, state_directory=state_directory)
     inventory = Inventory(api, state_directory).read() if config.instance is None else {config.instance: None}
@@ -79,44 +81,45 @@ def collect_status(config, state_file, auth_file, backup_root):
     except AuthError:
         session_state = "reauthorization_needed"
 
-    backups = backup_root / "instances"
+    backups = BackupStorage(backup_root, storage_config)
     backup_dates = []
     instances = []
     deadlines = []
     need_keepalive = False
     for instance in sorted(inventory or {}):
-        folder = backups / instance
+        folder = backups.area(instance)
         shutdown_file = state_file if config.instance is not None else state_directory / f"state-{instance}.json"
         keepalive_file = state_directory / (
             "keepalive.json" if config.instance is not None else f"keepalive-{instance}.json"
         )
         keepalive_record = read_record(keepalive_file)
-        task = read_record(folder / "task.json")
-        failure = read_record(folder / "failure.json").get("at")
+        task = read_record(folder / "task.json") if folder is not None else {}
+        failure = read_record(folder / "failure.json").get("at") if folder is not None else None
         pending = []
         if shutdown_file.is_file():
             pending.append("shutdown")
         if "requested_at" in keepalive_record:
             pending.append("keepalive")
-        if (folder / "billing.json").is_file():
+        if folder is not None and (folder / "billing.json").is_file():
             pending.append("cold_backup")
         row = {
             "instance_suffix": instance[-4:],
             "backup_date": None,
             "backup_failed_at": china_time(failure) if type(failure) in (int, float) else None,
-            "backup_blocked": task.get("needs_review"),
+            "backup_blocked": "storage_unavailable" if folder is None else task.get("needs_review"),
             "pending_billing": pending,
         }
         if task and not (task.get("id") or task.get("archive") or row["backup_blocked"]):
             row["backup_blocked"] = "task_id_missing"
         instances.append(row)
-        index = read_record(folder / "latest.json")
-        filename = index.get("file")
-        if isinstance(filename, str) and filename.endswith(".zip") and filename == Path(filename).name:
-            path = folder / filename
-            if not path.is_symlink() and path.is_file() and path.stat().st_size == index.get("size"):
-                row["backup_date"] = date.fromisoformat(index["date"]).isoformat()
-                backup_dates.append(row["backup_date"])
+        if folder is not None:
+            index = read_record(folder / "latest.json")
+            filename = index.get("file")
+            if isinstance(filename, str) and filename.endswith(".zip") and filename == Path(filename).name:
+                path = folder / filename
+                if not path.is_symlink() and path.is_file() and path.stat().st_size == index.get("size"):
+                    row["backup_date"] = date.fromisoformat(index["date"]).isoformat()
+                    backup_dates.append(row["backup_date"])
         if config.keepalive_days is None or (
             config.keepalive_instances is not None and instance not in config.keepalive_instances
         ):
@@ -126,12 +129,14 @@ def collect_status(config, state_file, auth_file, backup_root):
             need_keepalive = True
         else:
             deadlines.append(after)
+            if after <= collected_at.timestamp():
+                need_keepalive = True
 
     monitor = unit_properties(MONITOR_SERVICE, "ActiveState", "ActiveEnterTimestamp")
     timer = unit_properties(COLD_TIMER, "LoadState", "ActiveState", "NextElapseUSecRealtime")
     backup = unit_properties(COLD_SERVICE, "Result") if timer.get("LoadState") == "loaded" else {}
     return {
-        "read_at": datetime.now(CHINA_TIME).isoformat(timespec="seconds"),
+        "read_at": collected_at.isoformat(timespec="seconds"),
         "instances": instances if inventory is not None else None,
         "monitor": {
             "state": monitor.get("ActiveState"), "active_since": system_time(monitor.get("ActiveEnterTimestamp")),
@@ -149,7 +154,7 @@ def collect_status(config, state_file, auth_file, backup_root):
             "next_check_at": system_time(timer.get("NextElapseUSecRealtime")),
             "instances_with_verified_archive": len(backup_dates),
             "latest_verified_archive_date": max(backup_dates, default=None),
-            "pending_billing_cleanups": sum(1 for _ in backups.glob("*/billing.json")),
+            "pending_billing_cleanups": sum(1 for base in backups.roots() for _ in base.glob("*/billing.json")),
         },
     }
 
@@ -159,7 +164,7 @@ def main():
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--state", type=Path, default=DEFAULT_STATE)
     parser.add_argument("--auth", type=Path, default=DEFAULT_AUTH)
-    parser.add_argument("--backup-root", type=Path, default=Path("/var/lib/minekuai-cold"))
+    parser.add_argument("--backup-root", type=Path, default=DEFAULT_BACKUP_ROOT)
     args = parser.parse_args()
     try:
         result = collect_status(load_config(args.config), args.state, args.auth, args.backup_root)

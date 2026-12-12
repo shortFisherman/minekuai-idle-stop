@@ -59,6 +59,15 @@ class AccountTest(unittest.TestCase):
         accounts.assert_called_once_with(strict=True)
         self.assertEqual(self.endpoints.call_count, 4)
 
+    def test_due_keepalive_does_not_skip_probes_when_session_rejected(self):
+        self.account.account.billing_instances.side_effect = AuthError("reauthorization needed")
+        with patch("monitor.online_count", return_value=None) as probe:
+            for interval in (0, 3600, 7200):
+                self.now.return_value = interval
+                self.account.run_cycle()
+        self.assertEqual(probe.call_count, 9)
+        self.endpoints.assert_not_called()
+
     def test_second_zero_bypasses_panel_until_candidate_and_rechecks_cycle(self):
         self.account.target(IDS[0], ENDPOINT).keepalive.clear(86400)
         targets = [self.account.target(instance, ENDPOINT) for instance in IDS]

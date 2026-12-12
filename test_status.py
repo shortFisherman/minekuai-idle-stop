@@ -10,6 +10,36 @@ from status import collect_status, last_probe
 
 
 class StatusTests(unittest.TestCase):
+    def test_reads_both_disks_and_marks_unmounted_storage(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            primary, secondary = "0123abcd", "0123abce"
+            auth = root / "auth.json"
+            auth.write_text('{"token":"dummy-session","clientid":"demo"}', encoding="utf-8")
+            (root / "instances.json").write_text(json.dumps({primary: None, secondary: None}), encoding="utf-8")
+            mount = root / "data"
+            data_root = mount / "cold"
+            storage = root / "backup-storage.json"
+            storage.write_text(json.dumps({"data_root": str(data_root), "data_instances": [secondary]}),
+                               encoding="utf-8")
+            for location, instance in ((root, primary), (data_root, secondary)):
+                folder = location / "instances" / instance
+                folder.mkdir(parents=True)
+                (folder / "existing.zip").write_bytes(b"zip")
+                (folder / "latest.json").write_text('{"file":"existing.zip","size":3,"date":"2026-11-29"}',
+                                                   encoding="utf-8")
+            (data_root / "instances" / secondary / "billing.json").touch()
+            config = Config(None, None, None, 600, 3600)
+            with patch("status.unit_properties", return_value={}), patch("status.last_probe", return_value=None), \
+                    patch.object(Path, "is_mount", return_value=True) as is_mount:
+                result = collect_status(config, root / "state.json", auth, root, storage_config=storage)
+                self.assertEqual(result["cold_backup"]["instances_with_verified_archive"], 2)
+                self.assertEqual(result["cold_backup"]["pending_billing_cleanups"], 1)
+                is_mount.return_value = False
+                result = collect_status(config, root / "state.json", auth, root, storage_config=storage)
+            self.assertEqual(result["cold_backup"]["instances_with_verified_archive"], 1)
+            self.assertEqual(result["instances"][1]["backup_blocked"], "storage_unavailable")
+
     def test_summarizes_local_files_without_contacting_minekuai(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

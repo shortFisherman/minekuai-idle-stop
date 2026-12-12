@@ -1,4 +1,4 @@
-"""Weekly cold export of complete Minekuai instances."""
+"""Scheduled cold export of complete Minekuai instances."""
 
 import argparse
 import logging
@@ -11,29 +11,37 @@ from uuid import UUID
 
 from backup_files import FileSource
 from backup_state import BackupRetirement, CONFIRM_MISSING_AFTER, RETIRE_AFTER, read_state, store_json
+from backup_storage import BackupStorage, DEFAULT_BACKUP_ROOT
 from cold_zip import LOG, RESERVE_BYTES, archive_name, available, prune_previous, publish, stored_matches, verify
 from inventory import INSTANCE_ID, Inventory
 from keepalive import CHINA_TIME, timestamp
 from minekuai import APIError, AuthError, Minekuai, RateLimitError, instance_operation_lock, online_count
 
 MAX_SECONDS = 45 * 60
-MIN_DAYS = 7
+INTERVAL_FILE = Path("/etc/minekuai-stop/backup-interval-days")
 
 
 class ColdBackup:
-    def __init__(self, auth, root, monitor_state):
-        self.root = root
+    def __init__(self, auth, root, monitor_state, *, storage_config=None):
         self.monitor_state = monitor_state
+        self.root = root
+        self.interval_days = 7
         self.account = Minekuai("account", auth, state_directory=monitor_state)
         self.inventory = Inventory(self.account, monitor_state)
-        self.instances = root / "instances"
-        self.retirement = BackupRetirement(self.account, self.instances)
-        self.instances.mkdir(parents=True, exist_ok=True)
+        self.storage = BackupStorage(root, storage_config)
+        for base in self.storage.roots():
+            base.mkdir(parents=True, exist_ok=True)
+
+    def directories(self):
+        for base in self.storage.roots():
+            yield from base.iterdir()
 
     def area(self, instance):
         if not INSTANCE_ID.fullmatch(instance):
             raise ValueError("无效的实例 ID")
-        path = self.instances / instance
+        path = self.storage.area(instance)
+        if path is None:
+            raise APIError("实例的冷备份数据盘未挂载")
         if path.is_symlink():
             raise ValueError("实例备份目录不能是符号链接")
         path.mkdir(exist_ok=True)
@@ -84,7 +92,7 @@ class ColdBackup:
             time.sleep(1)
 
     def recover(self):
-        for directory in self.instances.iterdir():
+        for directory in self.directories():
             journal = directory / "billing.json"
             if directory.is_symlink() or not INSTANCE_ID.fullmatch(directory.name) or not journal.is_file():
                 continue
@@ -246,6 +254,8 @@ class ColdBackup:
         task = read_state(area / "task.json")
         if task:
             return not task.get("needs_review")
+        if self.interval_days == 0:
+            return False
         try:
             last = read_state(area / "latest.json")
             if not archive_name(last.get("file")):
@@ -256,10 +266,10 @@ class ColdBackup:
             saved = datetime.fromisoformat(last["date"]).date()
         except (KeyError, TypeError, ValueError):
             return True
-        return (datetime.now(CHINA_TIME).date() - saved).days >= MIN_DAYS
+        return (datetime.now(CHINA_TIME).date() - saved).days >= self.interval_days
 
     def retirement_due(self, inventory, now):
-        for directory in self.instances.iterdir():
+        for directory in self.directories():
             if (directory.is_symlink() or not directory.is_dir()
                     or not INSTANCE_ID.fullmatch(directory.name) or directory.name in inventory):
                 continue
@@ -327,22 +337,36 @@ class ColdBackup:
 
     def run(self):
         self.recover()
+        if self.root == DEFAULT_BACKUP_ROOT:
+            try:
+                self.interval_days = int(INTERVAL_FILE.read_text(encoding="ascii").strip())
+            except FileNotFoundError:
+                self.interval_days = 7
+            if self.interval_days < 0:
+                raise ValueError("冷备份间隔必须是非负整数")
         if datetime.now(CHINA_TIME).hour >= 4:
             LOG.info("夜间备份窗口结束，剩余实例等下次凌晨")
             return
         inventory = self.inventory.read()
+        if self.storage.data_instances and self.storage.mounted_data() is None:
+            LOG.warning("冷备份数据盘未挂载，跳过分配到数据盘的实例")
         if (inventory is not None
-                and not any(self.backup_due(self.instances / instance) for instance in inventory)
+                and not any(self.backup_due(area) for instance in inventory
+                            if (area := self.storage.area(instance)) is not None)
                 and not self.retirement_due(inventory, time.time())):
             LOG.info("本地检查：当前没有到期备份或清理任务")
             return
         rows, _ = self.inventory.refresh()
-        self.retirement.reconcile(rows, time.time())
+        for base in self.storage.roots():
+            BackupRetirement(self.account, base).reconcile(rows, time.time())
         failures = 0
         for instance in rows:
             if datetime.now(CHINA_TIME).hour >= 4:
                 LOG.info("夜间备份窗口结束，剩余实例等下次凌晨")
                 break
+            area = self.storage.area(instance)
+            if area is None:
+                continue
             try:
                 self.run_instance(instance)
             except RateLimitError:
@@ -351,7 +375,7 @@ class ColdBackup:
                 failures += 1
                 LOG.warning("实例 %s：冷备份待重试：%s", instance, exc)
                 try:
-                    store_json(self.instances / instance / "failure.json", {"at": time.time()})
+                    store_json(area / "failure.json", {"at": time.time()})
                 except OSError:
                     LOG.warning("实例 %s：无法保存冷备份失败记录", instance)
         if failures:
@@ -360,15 +384,18 @@ class ColdBackup:
     def purge_retired(self, instance):
         if not INSTANCE_ID.fullmatch(instance):
             raise ValueError("无效的实例 ID")
-        area = self.instances / instance
+        area = self.storage.area(instance)
+        if area is None:
+            raise APIError("实例的冷备份数据盘未挂载")
+        retirement = BackupRetirement(self.account, area.parent)
         with instance_operation_lock(self.monitor_state, instance) as locked:
             if not locked:
                 raise APIError("该实例正在备份或清理，请稍后重试")
             if (not area.is_dir() or area.is_symlink()
                     or instance in self.account.billing_instances(strict=True)
-                    or not self.retirement.is_gone(instance)):
+                    or not retirement.is_gone(instance)):
                 raise APIError("只允许清理已从账号删除的实例备份")
-            self.retirement.purge(area)
+            retirement.purge(area)
 
 
 def expired(_signal, _frame):
@@ -380,15 +407,15 @@ def main():
     parser.add_argument("action", choices=("run", "recover", "now", "purge-retired"))
     parser.add_argument("instance", nargs="?")
     parser.add_argument("--confirm", action="store_true")
-    parser.add_argument("--root", type=Path, default=Path("/var/lib/minekuai-cold"))
+    parser.add_argument("--root", type=Path, default=DEFAULT_BACKUP_ROOT)
     parser.add_argument("--auth", type=Path, default=Path("/etc/minekuai-stop/auth.json"))
     parser.add_argument("--monitor-state", type=Path, default=Path("/var/lib/minekuai-stop"))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     signal.signal(signal.SIGALRM, expired)
     signal.signal(signal.SIGTERM, expired)
-    worker = ColdBackup(args.auth, args.root, args.monitor_state)
     try:
+        worker = ColdBackup(args.auth, args.root, args.monitor_state)
         if args.action == "recover":
             worker.recover()
         elif args.action == "now":
