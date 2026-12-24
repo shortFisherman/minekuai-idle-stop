@@ -1,0 +1,17 @@
+[Unit]
+Description=Publish the Minekuai VPS snapshot to the private report repository
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=minekuai-report-publish
+SupplementaryGroups=minekuai-report
+EnvironmentFile=/etc/minekuai-report/report.conf
+LoadCredential=write-key:/etc/minekuai-report/write-key
+LoadCredential=known_hosts:/etc/minekuai-report/known_hosts
+ExecStart=/bin/bash /usr/local/libexec/minekuai-report-publish
+PrivateTmp=yes
+UMask=0077
+TimeoutStartSec=90s

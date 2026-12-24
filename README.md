@@ -180,6 +180,15 @@ sudo journalctl -u minekuai-stop.service -u minekuai-billing.service -n 50 --no-
 
 本地摘要中的 `events` 列出近 48 小时确认的自动关服、暂停计费、备份、保活和会话续期事件。`[]` 表示没有记录到这些事件，`null` 表示无法读取。
 
+## 可选日报
+
+只用自动停费、三天保活和备份时，无需配置代码托管平台。需要在外部读取运行摘要时，可单独安装[日报组件](optional/reporting/README.md)。
+
+- **GitHub 直连（默认）**。VPS 直接写入单独的 GitHub 私库，无需 Gitee 或同步工作流。
+- **Gitee 中转**。VPS 访问 GitHub 不稳定时，先写入 Gitee 私库，再由 GitHub Actions 定时读取。同步可能延迟，查看时请核对采集时间。
+
+主安装脚本不会启用日报或自动续期。[续期服务模板](optional/minekuai-session-renew.service)和[定时器](optional/minekuai-session-renew.timer)供已单独部署 `optional/renew.py` 的用户参考，依赖独立的浏览器环境和登录配置，不能仅复制两个单元就启用。
+
 ## 常见问题
 
 需要查看面板此刻的计费状态时，重新运行第 3 步的 `--check`。需要立即执行账号巡检时，运行 `sudo systemctl start minekuai-billing.service`，符合条件的实例会被**实际暂停计费**。

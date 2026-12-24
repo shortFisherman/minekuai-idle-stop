@@ -1,0 +1,15 @@
+[Unit]
+Description=Renew a rejected Minekuai session once
+After=network-online.target
+RequiresMountsFor=/data/minekuai-login
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/opt/minekuai-stop:/opt/minekuai-stop/deps
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/minekuai-stop /var/lib/minekuai-stop /data/minekuai-login/web
+TimeoutStartSec=105s
+ExecStart=/data/minekuai-login/venv/bin/python -B /data/minekuai-login/renew.py

@@ -1,0 +1,16 @@
+[Unit]
+Description=Refresh sanitized Minekuai VPS status
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/local/libexec/minekuai-report-refresh
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/var/lib/minekuai-report
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+TimeoutStartSec=40

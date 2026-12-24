@@ -1,0 +1,12 @@
+[Unit]
+Description=Publish the Minekuai VPS snapshot before the 06:00 report
+
+[Timer]
+OnCalendar=*-*-* 00:45:00 Asia/Shanghai
+OnCalendar=*-*-* 02,05:30:00 Asia/Shanghai
+OnCalendar=*-*-* 04,08,12:00:00 Asia/Shanghai
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

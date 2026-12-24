@@ -1,0 +1,51 @@
+name: Sync private Gitee summary
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '57 16 * * *'
+    - cron: '41 18 * * *'
+    - cron: '17 20 * * *'
+    - cron: '39 21 * * *'
+    - cron: '13 0,4 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: vps-status
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Read only status.json from Gitee
+        env:
+          SOURCE: ${{ vars.GITEE_REPOSITORY }}
+          KEY: ${{ secrets.GITEE_READ_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] || exit 2
+          umask 077
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$KEY" | tr -d '\r' > "$d/key"
+          unset KEY
+          echo 'gitee.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEKxHSJ7084RmkJ4YdEi5tngynE8aZe2uEoVVsB/OvYN' > "$d/hosts"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=$d/hosts -i $d/key -o ConnectTimeout=15"
+          for i in 1 2 3; do
+            if timeout 45 git clone --bare --depth=1 --single-branch --branch main git@gitee.com:"$SOURCE".git "$d/r$i"; then
+              git --git-dir="$d/r$i" show main:status.json > "$d/incoming"
+              break
+            fi
+            sleep 4
+          done
+          test -s "$d/incoming"
+          python3 -I check_summary.py "$d/incoming"
+          sha256sum status.json
+      - name: Commit newer summary only
+        run: |
+          set -eu
+          git add -- status.json
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Sync private Gitee summary'
+          git push origin HEAD:main

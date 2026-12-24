@@ -17,11 +17,14 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - run: bash -n install.sh
+      - run: bash optional/reporting/test_publish.sh
       - run: python -m unittest -v
       - name: Validate Linux installation
         run: |
           python -m pip download --only-binary=:all: --platform any -r requirements.txt -d "$RUNNER_TEMP/minekuai-wheels"
           sudo env "PATH=$PATH" "WHEEL_DIR=$RUNNER_TEMP/minekuai-wheels" bash install.sh --cold-backup
+          sudo bash optional/reporting/install.sh
+          sudo systemd-analyze verify /etc/systemd/system/minekuai-report*.service /etc/systemd/system/minekuai-report*.timer
           cmp config.example.json /etc/minekuai-stop/config.json
           /opt/minekuai-stop/venv/bin/python /opt/minekuai-stop/monitor.py --help
           /opt/minekuai-stop/venv/bin/python /opt/minekuai-stop/authorize.py --help

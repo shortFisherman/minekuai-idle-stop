@@ -1,0 +1,9 @@
+[Unit]
+Description=Check whether the Minekuai VPS session was rejected
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
